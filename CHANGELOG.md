@@ -3,6 +3,17 @@
 All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-15
+
+### Changed
+
+- Trigger mechanism: watch the raw gesture input stream from inside
+  SystemUI (`InputManager.monitorGestureInput`) instead of relying on
+  the navigation bar window receiving the touch. A still finger held
+  450 ms in the bottom strip (44 dp, centre half of the screen) opens
+  CTS. The stream is monitored only, never pilfered, so swipe-up home,
+  quick-switch and back gestures keep working.
+
 ## [2.0.0] - 2026-12-15
 
 ### Changed

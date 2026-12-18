@@ -30,7 +30,7 @@ echo "Building CtsGestureBar $VERSION_NAME ($VERSION_CODE)"
 
 OUT="app/build/manual"
 rm -rf "$OUT"
-mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
+mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex" "$OUT/stubs"
 
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res/res.zip"
 "$BT/aapt2" link \
@@ -42,10 +42,16 @@ mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   "$OUT/res/res.zip"
 
+# Hidden framework classes (InputChannel/InputEventReceiver) are not in
+# the SDK stub jar; compile against local stubs, never package them.
+javac -source 8 -target 8 -nowarn \
+  -bootclasspath "$ANDROID_JAR" \
+  -d "$OUT/stubs" tools/stubs/android/view/InputChannel.java \
+  tools/stubs/android/view/InputEventReceiver.java
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -source 8 -target 8 -nowarn \
   -bootclasspath "$ANDROID_JAR" \
-  -classpath "$XPOSED_JAR" \
+  -classpath "$OUT/stubs:$XPOSED_JAR" \
   -d "$OUT/classes" @"$OUT/sources.txt"
 
 # Only our classes go into the dex; the Xposed API is provided by LSPosed.

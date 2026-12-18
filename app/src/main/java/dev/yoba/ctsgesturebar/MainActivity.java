@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText("CTS Gesture Bar\n\n"
-                + "Long-press the gesture bar (home handle) to open:\n"
+                + "Long-press the bottom area of the screen (gesture bar) to open:\n"
                 + CtsLauncher.CTS_PACKAGE + "\n"
                 + CtsLauncher.CTS_ACTIVITY + "\n\n"
                 + "Setup:\n"

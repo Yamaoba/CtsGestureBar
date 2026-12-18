@@ -1,6 +1,17 @@
 package dev.yoba.ctsgesturebar.hook;
 
 import android.app.ActivityManager;
+import android.app.Application;
+import android.graphics.Rect;
+import android.hardware.input.InputManager;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.view.Display;
+import android.view.InputChannel;
+import android.view.InputEvent;
+import android.view.InputEventReceiver;
+import android.view.WindowManager;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -67,6 +78,7 @@ public class HookEntry extends XposedModule {
         hookNavigationBar(cl);
         hookNavigationBarView(cl);
         hookNavBarDispatch(cl);
+        hookApplicationAttach();
         scheduleAssistantRestore();
     }
 
@@ -307,6 +319,168 @@ public class HookEntry extends XposedModule {
                 return CtsLauncher.launch(v.getContext());
             }
         });
+    }
+
+    /**
+     * Bottom-area mechanism (v3): the navigation bar window may never
+     * receive the gesture-bar touch in gestural mode (the launcher's
+     * input monitor owns that stream), so watch the raw gesture input
+     * stream ourselves from inside SystemUI, the same way Quickstep
+     * does. This is a monitor only: pointers are never pilfered, so
+     * swipe-up home / quick-switch / back gestures are untouched.
+     * A still finger held LONG_PRESS_MS in the bottom strip (centre
+     * half, so corner-assistant and edge-back areas are excluded)
+     * opens CTS directly.
+     */
+    private static Object sInputMonitor;
+    private static InputEventReceiver sInputReceiver;
+    private static boolean sMonitorStarted;
+
+    private void hookApplicationAttach() {
+        try {
+            hookByName(Application.class, "attach", new XposedInterface.Hooker() {
+                @Override
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object result = chain.proceed();
+                    Object arg = chain.getArgs().isEmpty() ? null : chain.getArg(0);
+                    if (arg instanceof Context) {
+                        sContext = (Context) arg;
+                        Log.i(TAG, "SystemUI Application.attach, starting bottom-area monitor");
+                        startBottomAreaMonitor((Context) arg);
+                    }
+                    return result;
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Application.attach hook failed", t);
+        }
+    }
+
+    private static synchronized void startBottomAreaMonitor(final Context context) {
+        if (sMonitorStarted) {
+            return;
+        }
+        try {
+            InputManager im = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
+            Method monitor = InputManager.class.getDeclaredMethod(
+                    "monitorGestureInput", String.class, int.class);
+            monitor.setAccessible(true);
+            sInputMonitor = monitor.invoke(im, "cts-gesture-bar", Display.DEFAULT_DISPLAY);
+            Method getChannel = sInputMonitor.getClass().getDeclaredMethod("getInputChannel");
+            getChannel.setAccessible(true);
+            InputChannel channel = (InputChannel) getChannel.invoke(sInputMonitor);
+            sInputReceiver = new BottomAreaReceiver(context, channel,
+                    new Handler(Looper.getMainLooper()));
+            sMonitorStarted = true;
+            Log.i(TAG, "Bottom-area input monitor started");
+        } catch (Throwable t) {
+            Log.w(TAG, "Bottom-area input monitor failed", t);
+        }
+    }
+
+    private static final class BottomAreaReceiver extends InputEventReceiver {
+        private final Context mContext;
+        private final Handler mHandler;
+        private final int mSlop;
+        private final float mBottomZonePx;
+        private float mDownX;
+        private float mDownY;
+        private boolean mTracking;
+        private boolean mFired;
+
+        private final Runnable mFire = new Runnable() {
+            @Override
+            public void run() {
+                if (mTracking && !mFired) {
+                    mFired = true;
+                    Log.i(TAG, "Bottom-area long-press detected, launching CTS");
+                    try {
+                        Vibrator vibrator = (Vibrator) mContext
+                                .getSystemService(Context.VIBRATOR_SERVICE);
+                        if (vibrator != null) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(
+                                    50, VibrationEffect.DEFAULT_AMPLITUDE));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    CtsLauncher.launch(mContext);
+                }
+            }
+        };
+
+        BottomAreaReceiver(Context context, InputChannel channel, Handler handler) {
+            super(channel, handler.getLooper());
+            mContext = context;
+            mHandler = handler;
+            mSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+            mBottomZonePx = 44 * context.getResources().getDisplayMetrics().density;
+        }
+
+        @Override
+        public void onInputEvent(InputEvent event) {
+            try {
+                if (event instanceof MotionEvent) {
+                    onMotion((MotionEvent) event);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Bottom-area receiver error", t);
+            } finally {
+                finishInputEvent(event, true);
+            }
+        }
+
+        private void onMotion(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    Rect bounds = displayBounds();
+                    float x = event.getRawX();
+                    float y = event.getRawY();
+                    mTracking = bounds != null
+                            && y >= bounds.height() - mBottomZonePx
+                            && x >= bounds.width() * 0.25f
+                            && x <= bounds.width() * 0.75f;
+                    mFired = false;
+                    mDownX = x;
+                    mDownY = y;
+                    mHandler.removeCallbacks(mFire);
+                    if (mTracking) {
+                        Log.i(TAG, "Bottom-area touch down x=" + (int) x + " y=" + (int) y
+                                + " display=" + bounds.width() + "x" + bounds.height());
+                        mHandler.postDelayed(mFire, LONG_PRESS_MS);
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_MOVE:
+                    if (mTracking && (Math.abs(event.getRawX() - mDownX) > mSlop
+                            || Math.abs(event.getRawY() - mDownY) > mSlop)) {
+                        mTracking = false;
+                        mHandler.removeCallbacks(mFire);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    mTracking = false;
+                    mHandler.removeCallbacks(mFire);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        private Rect displayBounds() {
+            try {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowManager wm = (WindowManager) mContext
+                            .getSystemService(Context.WINDOW_SERVICE);
+                    if (wm != null) {
+                        return wm.getCurrentWindowMetrics().getBounds();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            android.util.DisplayMetrics dm = mContext.getResources().getDisplayMetrics();
+            return new Rect(0, 0, dm.widthPixels, dm.heightPixels);
+        }
     }
 
     /**
