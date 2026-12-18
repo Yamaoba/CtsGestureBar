@@ -32,6 +32,12 @@ public class MainActivity extends Activity {
                 + "2. Scope: SystemUI (com.android.systemui) only.\n"
                 + "3. Reboot, or restart SystemUI.\n"
                 + "4. Long-press the gesture bar.\n\n"
+                + "Assistant auto-restore: if the default assistant resets "
+                + "away from Google after a restart, the module puts Google "
+                + "back a few seconds after SystemUI starts.\n"
+                + "Current assistant: "
+                + android.provider.Settings.Secure.getString(
+                        getContentResolver(), "assistant") + "\n\n"
                 + ctsStatus());
         root.addView(info);
 

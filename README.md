@@ -14,7 +14,7 @@ trigger.
 
 ## How it works
 
-Scope is SystemUI (`com.android.systemui`) only, legacy Xposed API 82.
+Scope is SystemUI (`com.android.systemui`) only, libxposed API 101.
 
 The module attaches long-press detection to the `home_handle` view and
 also watches `dispatchTouchEvent` on the navigation bar root, because
@@ -27,12 +27,17 @@ The 3-button home long-press (`NavigationBar.onHomeLongClick`) is
 redirected to CTS as well. Screen-pinning exit is left untouched, and
 if CTS fails to start the original Assist action still runs.
 
+The module also restores Google as the default assistant a few seconds
+after SystemUI starts, for ROMs where a restart resets it. It only
+does this when the Google voice interaction service is present.
+
 ## Install
 
 1. Build and install the APK (see below).
 2. Open the app and tap **Test: launch CTS now**. If CTS does not open
    from there, the problem is the CTS app itself, not the trigger. The
-   screen also shows whether the CTS activity was found.
+   screen also shows whether the CTS activity was found and which
+   assistant is currently set.
 3. Enable the module in LSPosed and set the scope to **SystemUI**.
 4. Reboot, or restart SystemUI.
 5. Long-press the gesture bar.
@@ -56,8 +61,8 @@ The APK lands in `app/build/outputs/apk/debug/app-debug.apk`, signed
 with a local debug keystore that is generated on first build and kept
 out of git.
 
-Gradle files are included for Android Studio. The Xposed API is a
-compile-only dependency (`de.robv.android.xposed:api:82`); the
+Gradle files are included for Android Studio. The libxposed API is a
+compile-only dependency (`io.github.libxposed:api:101.0.0`); the
 framework provides it at runtime.
 
 ## Versioning

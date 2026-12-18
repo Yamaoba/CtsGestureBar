@@ -29,7 +29,7 @@
             android:value="Long-press gesture bar (home handle) opens external Circle to Search (com.google.android.cts)" />
         <meta-data
             android:name="xposedminversion"
-            android:value="82" />
+            android:value="101" />
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />

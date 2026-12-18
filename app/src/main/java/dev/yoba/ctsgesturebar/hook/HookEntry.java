@@ -12,18 +12,23 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
+import android.content.ComponentName;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
+
+import java.lang.reflect.Method;
+
 import dev.yoba.ctsgesturebar.CtsLauncher;
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
 
 /**
- * LSPosed entry point (legacy Xposed API 82). Scope: SystemUI only.
+ * LSPosed entry point (libxposed API 101, same as AnotherReYamf;
+ * the legacy API 82 entry was never loaded by this framework, which
+ * is why v1.x produced no log at all). Scope: SystemUI only.
  *
  * AOSP 13 has no long-press action on the gestural home handle
  * (com.android.systemui:id/home_handle): NavigationBar only wires a
@@ -37,30 +42,40 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * an input monitor, and our touch listener cancels as soon as the
  * finger moves past touch slop.
  */
-public class HookEntry implements IXposedHookLoadPackage {
+public class HookEntry extends XposedModule {
 
     private static final String TAG = CtsLauncher.TAG;
     private static final int TAG_ATTACHED = 0x43545347; // "CTSG"
     private static final long LONG_PRESS_MS = 450;
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam param) {
-        if (!"com.android.systemui".equals(param.packageName)) {
+    public void onPackageLoaded(PackageLoadedParam param) {
+        log(Log.INFO, TAG, "onPackageLoaded: " + param.getPackageName());
+        Log.i(TAG, "onPackageLoaded: " + param.getPackageName());
+    }
+
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        if (!"com.android.systemui".equals(param.getPackageName())
+                || !param.isFirstPackage()) {
             return;
         }
-        Log.i(TAG, "Hooking SystemUI, process=" + param.processName);
-        ClassLoader cl = param.classLoader;
+        log(Log.INFO, TAG, "Hooking SystemUI (libxposed API " + getApiVersion()
+                + ", " + getFrameworkName() + " " + getFrameworkVersion() + ")");
+        Log.i(TAG, "Hooking SystemUI");
+        ClassLoader cl = param.getClassLoader();
         hookNavigationBar(cl);
         hookNavigationBarView(cl);
         hookNavBarDispatch(cl);
+        scheduleAssistantRestore();
     }
 
     /** Hook every declared method with this name on the class. */
-    private void hookByName(Class<?> clazz, String name, XC_MethodHook callback) {
+    private void hookByName(Class<?> clazz, String name, XposedInterface.Hooker hooker) {
         int count = 0;
         for (Method m : clazz.getDeclaredMethods()) {
             if (m.getName().equals(name)) {
-                XposedBridge.hookMethod(m, callback);
+                hook(m).intercept(hooker);
                 count++;
             }
         }
@@ -70,8 +85,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         Log.i(TAG, "Hooked " + clazz.getSimpleName() + "." + name + " x" + count);
     }
 
-    private static Class<?> findClass(String name, ClassLoader cl)
-            throws ClassNotFoundException {
+    private static Class<?> findClass(String name, ClassLoader cl) throws ClassNotFoundException {
         return Class.forName(name, false, cl);
     }
 
@@ -101,17 +115,18 @@ public class HookEntry implements IXposedHookLoadPackage {
         // launch CTS instead of Assist. If CTS fails to start, fall
         // through to the original Assist behaviour.
         try {
-            hookByName(navBar, "onHomeLongClick", new XC_MethodHook() {
+            hookByName(navBar, "onHomeLongClick", new XposedInterface.Hooker() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    Object arg = param.args.length == 0 ? null : param.args[0];
+                public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                    Object arg = chain.getArgs().isEmpty() ? null : chain.getArg(0);
                     View v = arg instanceof View ? (View) arg : null;
                     if (v == null || isInLockTask(v.getContext())) {
-                        return; // keep original screen-pinning exit
+                        return chain.proceed(); // keep original screen-pinning exit
                     }
                     if (CtsLauncher.launch(v.getContext())) {
-                        param.setResult(Boolean.TRUE);
+                        return Boolean.TRUE;
                     }
+                    return chain.proceed();
                 }
             });
         } catch (Throwable t) {
@@ -120,13 +135,15 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         // prepareNavigationBarView() runs on init and every reorient;
         // (re)attach to the home handle after it.
-        XC_MethodHook attachAfter = new XC_MethodHook() {
+        XposedInterface.Hooker attachAfter = new XposedInterface.Hooker() {
             @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                View navBarView = getNavBarView(param.thisObject);
+            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                Object result = chain.proceed();
+                View navBarView = getNavBarView(chain.getThisObject());
                 if (navBarView != null) {
                     attachToHomeHandles(navBarView);
                 }
+                return result;
             }
         };
         hookQuietly(navBar, "prepareNavigationBarView", attachAfter);
@@ -142,12 +159,14 @@ public class HookEntry implements IXposedHookLoadPackage {
             Log.w(TAG, "NavigationBarView class not found", t);
             return;
         }
-        XC_MethodHook attachAfter = new XC_MethodHook() {
+        XposedInterface.Hooker attachAfter = new XposedInterface.Hooker() {
             @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (param.thisObject instanceof View) {
-                    attachToHomeHandles((View) param.thisObject);
+            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                Object result = chain.proceed();
+                if (chain.getThisObject() instanceof View) {
+                    attachToHomeHandles((View) chain.getThisObject());
                 }
+                return result;
             }
         };
         hookQuietly(navBarViewClass, "onAttachedToWindow", attachAfter);
@@ -171,15 +190,16 @@ public class HookEntry implements IXposedHookLoadPackage {
         for (String name : classes) {
             try {
                 Class<?> clazz = findClass(name, cl);
-                hookByName(clazz, "dispatchTouchEvent", new XC_MethodHook() {
+                hookByName(clazz, "dispatchTouchEvent", new XposedInterface.Hooker() {
                     @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Object arg = param.args.length == 0 ? null : param.args[0];
-                        if (param.thisObject instanceof View
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object arg = chain.getArgs().isEmpty() ? null : chain.getArg(0);
+                        if (chain.getThisObject() instanceof View
                                 && arg instanceof MotionEvent) {
-                            RootDetector.forView((View) param.thisObject)
+                            RootDetector.forView((View) chain.getThisObject())
                                     .onEvent((MotionEvent) arg);
                         }
+                        return chain.proceed();
                     }
                 });
                 Log.i(TAG, "dispatchTouchEvent hooked: " + name);
@@ -189,9 +209,9 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private void hookQuietly(Class<?> clazz, String method, XC_MethodHook callback) {
+    private void hookQuietly(Class<?> clazz, String method, XposedInterface.Hooker hooker) {
         try {
-            hookByName(clazz, method, callback);
+            hookByName(clazz, method, hooker);
         } catch (Throwable t) {
             Log.w(TAG, "Hook failed: " + clazz.getSimpleName() + "." + method, t);
         }
@@ -224,7 +244,10 @@ public class HookEntry implements IXposedHookLoadPackage {
         return null;
     }
 
+    private static Context sContext;
+
     private static void attachToHomeHandles(View navBarView) {
+        sContext = navBarView.getContext();
         try {
             int id = navBarView.getResources().getIdentifier(
                     "home_handle", "id", "com.android.systemui");
@@ -284,6 +307,68 @@ public class HookEntry implements IXposedHookLoadPackage {
                 return CtsLauncher.launch(v.getContext());
             }
         });
+    }
+
+    /**
+     * The default assistant resets away from Google on every restart on
+     * this ROM, and CTS needs Google as assistant. Once SystemUI is up,
+     * put the Google voice interaction service back if it was reset.
+     * Runs inside SystemUI, which can write secure settings.
+     */
+    private void scheduleAssistantRestore() {
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final int[] attempts = {0};
+        final Runnable[] self = new Runnable[1];
+        self[0] = new Runnable() {
+            @Override
+            public void run() {
+                attempts[0]++;
+                if (restoreGoogleAssistant() || attempts[0] >= 6) {
+                    return;
+                }
+                handler.postDelayed(self[0], 5000);
+            }
+        };
+        handler.postDelayed(self[0], 3000);
+    }
+
+    /** @return true when no further attempt is needed. */
+    private boolean restoreGoogleAssistant() {
+        Context context = sContext;
+        if (context == null) {
+            return false; // nav bar not attached yet, retry
+        }
+        final String google = "com.google.android.googlequicksearchbox"
+                + "/com.google.android.voiceinteraction.GsaVoiceInteractionService";
+        try {
+            // Only restore if the Google assistant service actually exists.
+            context.getPackageManager().getServiceInfo(
+                    ComponentName.unflattenFromString(google),
+                    PackageManager.MATCH_ALL);
+        } catch (Throwable t) {
+            Log.w(TAG, "Google assistant service not found, not restoring", t);
+            return true;
+        }
+        try {
+            String assistant = Settings.Secure.getString(
+                    context.getContentResolver(), "assistant");
+            String voice = Settings.Secure.getString(
+                    context.getContentResolver(), "voice_interaction_service");
+            if (google.equals(assistant) && google.equals(voice)) {
+                Log.i(TAG, "Assistant already Google");
+                return true;
+            }
+            Log.i(TAG, "Assistant was reset (assistant=" + assistant
+                    + ", voice_interaction_service=" + voice + "), restoring Google");
+            Settings.Secure.putString(context.getContentResolver(), "assistant", google);
+            Settings.Secure.putString(
+                    context.getContentResolver(), "voice_interaction_service", google);
+            Log.i(TAG, "Assistant restored to Google");
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Assistant restore failed", t);
+            return true;
+        }
     }
 
     private static boolean isInLockTask(Context context) {
@@ -379,7 +464,6 @@ public class HookEntry implements IXposedHookLoadPackage {
             return y >= h * 0.25f && y <= h * 0.75f; // side bar (landscape)
         }
     }
-
 
     /**
      * Own long-press timer so we do not depend on the handle view being

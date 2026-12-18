@@ -3,6 +3,19 @@
 All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-15
+
+### Changed
+
+- Ported from the legacy Xposed API 82 entry to libxposed API 101
+  (`META-INF/xposed/module.prop`, `java_init.list`, `scope.list`).
+  The legacy entry was never loaded by modern frameworks.
+
+### Added
+
+- Restore Google as the default assistant a few seconds after SystemUI
+  starts if a restart reset it.
+
 ## [1.1.0] - 2026-12-15
 
 ### Added

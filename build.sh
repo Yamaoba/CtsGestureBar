@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Manual build (no Gradle): aapt2 -> javac -> d8 -> zipalign -> apksigner.
 # Needs: JDK 17, Android SDK platform android-34 + build-tools 34.0.0,
-# and the Xposed API 82 jar (compile-only, not packaged).
+# and the libxposed API 101 AAR (compile-only, not packaged).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,11 +15,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 BT="$ANDROID_HOME/build-tools/34.0.0"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-XPOSED_JAR="tools/xposed-api-82.jar"
+XPOSED_AAR="tools/libxposed-api-101.aar"
+XPOSED_JAR="tools/libxposed-aar/classes.jar"
 if [ ! -f "$XPOSED_JAR" ]; then
-  mkdir -p tools
-  curl -L --fail -o "$XPOSED_JAR" \
-    "https://api.xposed.info/de/robv/android/xposed/api/82/api-82.jar"
+  curl -L --fail -o "$XPOSED_AAR" \
+    "https://repo1.maven.org/maven2/io/github/libxposed/api/101.0.0/api-101.0.0.aar"
+  mkdir -p tools/libxposed-aar
+  (cd tools/libxposed-aar && jar xf "../libxposed-api-101.aar")
 fi
 
 VERSION_CODE="$(sed -n 's/^VERSION_CODE=//p' gradle.properties)"
@@ -38,7 +40,6 @@ mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
   --java "$OUT/gen" \
   --min-sdk-version 29 --target-sdk-version 34 \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
-  -A app/src/main/assets \
   "$OUT/res/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
@@ -53,6 +54,8 @@ javac -source 8 -target 8 -nowarn \
 
 cp "$OUT/unsigned.apk" "$OUT/with-dex.apk"
 (cd "$OUT/dex" && jar uf "../with-dex.apk" classes.dex)
+# libxposed module metadata (module.prop, java_init.list, scope.list)
+(cd app/src/main/resources && jar uf "../../../../$OUT/with-dex.apk" META-INF/xposed/module.prop META-INF/xposed/java_init.list META-INF/xposed/scope.list)
 "$BT/zipalign" -f 4 "$OUT/with-dex.apk" "$OUT/aligned.apk"
 
 KEYSTORE="app/build/debug.keystore"
