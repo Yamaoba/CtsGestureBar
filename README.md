@@ -16,10 +16,12 @@ trigger.
 
 Scope is SystemUI (`com.android.systemui`) only, legacy Xposed API 82.
 
-The module attaches long-press detection to the `home_handle` view.
-Holding a still finger for 450 ms opens CTS. Moving past touch slop
-cancels the long press, so swipe-up home and quick-switch keep
-working.
+The module attaches long-press detection to the `home_handle` view and
+also watches `dispatchTouchEvent` on the navigation bar root, because
+in gesture navigation the handle child may never become the touch
+target. Holding a still finger for 450 ms in the centre of the bar
+opens CTS. Moving past touch slop cancels the long press, so swipe-up
+home and quick-switch keep working.
 
 The 3-button home long-press (`NavigationBar.onHomeLongClick`) is
 redirected to CTS as well. Screen-pinning exit is left untouched, and

@@ -52,7 +52,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         ClassLoader cl = param.classLoader;
         hookNavigationBar(cl);
         hookNavigationBarView(cl);
-
+        hookNavBarDispatch(cl);
     }
 
     /** Hook every declared method with this name on the class. */
@@ -152,6 +152,41 @@ public class HookEntry implements IXposedHookLoadPackage {
         };
         hookQuietly(navBarViewClass, "onAttachedToWindow", attachAfter);
         hookQuietly(navBarViewClass, "onFinishInflate", attachAfter);
+    }
+
+    /**
+     * Gesture-navigation path. In gestural mode the home_handle child
+     * may never become the touch target (dead-zone delegation, launcher
+     * input monitor), so also watch touches at the navigation bar root:
+     * a still finger held in the centre of the bar for LONG_PRESS_MS
+     * opens CTS. The original dispatch always runs unchanged, and
+     * movement past touch slop cancels, so swipe-up home, quick-switch
+     * and edge-back gestures are unaffected.
+     */
+    private void hookNavBarDispatch(ClassLoader cl) {
+        String[] classes = {
+                "com.android.systemui.navigationbar.NavigationBarView",
+                "com.android.systemui.navigationbar.NavigationBarFrame",
+        };
+        for (String name : classes) {
+            try {
+                Class<?> clazz = findClass(name, cl);
+                hookByName(clazz, "dispatchTouchEvent", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object arg = param.args.length == 0 ? null : param.args[0];
+                        if (param.thisObject instanceof View
+                                && arg instanceof MotionEvent) {
+                            RootDetector.forView((View) param.thisObject)
+                                    .onEvent((MotionEvent) arg);
+                        }
+                    }
+                });
+                Log.i(TAG, "dispatchTouchEvent hooked: " + name);
+            } catch (Throwable t) {
+                Log.w(TAG, "dispatchTouchEvent hook failed: " + name, t);
+            }
+        }
     }
 
     private void hookQuietly(Class<?> clazz, String method, XC_MethodHook callback) {
@@ -259,6 +294,92 @@ public class HookEntry implements IXposedHookLoadPackage {
             return false;
         }
     }
+
+    /** Long-press detector fed from the nav bar root's dispatchTouchEvent. */
+    private static final class RootDetector {
+        private static final int TAG_DETECTOR = 0x43545348; // "CTSH"
+
+        private final View mView;
+        private final Handler mHandler = new Handler(Looper.getMainLooper());
+        private final int mSlop;
+        private float mDownX;
+        private float mDownY;
+        private boolean mTracking;
+        private boolean mFired;
+
+        private final Runnable mFire = new Runnable() {
+            @Override
+            public void run() {
+                if (mTracking && !mFired) {
+                    mFired = true;
+                    Log.i(TAG, "Gesture bar long-press detected");
+                    mView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    CtsLauncher.launch(mView.getContext());
+                }
+            }
+        };
+
+        private RootDetector(View view) {
+            mView = view;
+            mSlop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        }
+
+        static RootDetector forView(View view) {
+            Object existing = view.getTag(TAG_DETECTOR);
+            if (existing instanceof RootDetector) {
+                return (RootDetector) existing;
+            }
+            RootDetector detector = new RootDetector(view);
+            view.setTag(TAG_DETECTOR, detector);
+            return detector;
+        }
+
+        void onEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    mTracking = isInHandleRegion(event.getX(), event.getY());
+                    mFired = false;
+                    mDownX = event.getX();
+                    mDownY = event.getY();
+                    mHandler.removeCallbacks(mFire);
+                    if (mTracking) {
+                        Log.i(TAG, "Gesture bar touch down x=" + (int) event.getX()
+                                + " y=" + (int) event.getY()
+                                + " bar=" + mView.getWidth() + "x" + mView.getHeight());
+                        mHandler.postDelayed(mFire, LONG_PRESS_MS);
+                    }
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (mTracking && (Math.abs(event.getX() - mDownX) > mSlop
+                            || Math.abs(event.getY() - mDownY) > mSlop)) {
+                        mTracking = false;
+                        mHandler.removeCallbacks(mFire);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    mTracking = false;
+                    mHandler.removeCallbacks(mFire);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        /** Centre half of the bar: the pill area, away from corner buttons. */
+        private boolean isInHandleRegion(float x, float y) {
+            int w = mView.getWidth();
+            int h = mView.getHeight();
+            if (w <= 0 || h <= 0) {
+                return false;
+            }
+            if (w >= h) { // bottom bar
+                return x >= w * 0.25f && x <= w * 0.75f;
+            }
+            return y >= h * 0.25f && y <= h * 0.75f; // side bar (landscape)
+        }
+    }
+
 
     /**
      * Own long-press timer so we do not depend on the handle view being
