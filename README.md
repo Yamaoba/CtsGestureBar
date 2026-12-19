@@ -10,6 +10,7 @@ An LSPosed module that opens Circle to Search from a long press
 on the bottom of the screen.
 
 [![Version](https://img.shields.io/badge/version-3.0.0-2563eb?style=flat-square)](CHANGELOG.md)
+[![Build](https://github.com/Yamaoba/CtsGestureBar/actions/workflows/build.yml/badge.svg?style=flat-square)](https://github.com/Yamaoba/CtsGestureBar/actions/workflows/build.yml)
 [![LSPosed API](https://img.shields.io/badge/libxposed-API%20101-7c3aed?style=flat-square)](#how-it-works)
 [![Android](https://img.shields.io/badge/Android-10%2B-3ddc84?style=flat-square&logo=android&logoColor=white)](#install)
 [![Scope](https://img.shields.io/badge/scope-SystemUI-555555?style=flat-square)](#install)
@@ -102,6 +103,17 @@ bash build.sh
 The APK lands in `app/build/outputs/apk/debug/app-debug.apk`. The
 script signs it with a local debug keystore, generated on the first
 build and kept out of git, so later builds install over the old one.
+
+GitHub Actions builds the APK on every push to `main` and every
+pull request, then keeps it as a workflow artifact with a
+`SHA256SUMS` file. Pushing a version tag such as `v3.0.0` also
+publishes a GitHub release with that APK attached. The tag has to
+match `VERSION_NAME` in `gradle.properties`.
+
+For a stable signing key in CI, add the keystore as a repository
+secret named `KEYSTORE_BASE64`. Without it, each run generates a
+temporary debug key, and that APK will not install over a copy
+signed with a different key.
 
 Android Studio works too. The Gradle files are in the repo, and the
 libxposed API is a compile-only dependency
